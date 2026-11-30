@@ -1,4 +1,6 @@
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../core/config/app_config.dart';
 import '../../../core/utils/wib_time.dart';
@@ -47,11 +49,41 @@ class CatalogRepository {
         .toList();
   }
 
+  Future<int> adjustItemStock({
+    required String itemId,
+    required int delta,
+    required String reason,
+    String? adjustmentId,
+  }) async {
+    if (!isConfigured) return delta;
+    final prefs = await SharedPreferences.getInstance();
+    final keyName = 'idempotency:adjust_stock:$itemId:${adjustmentId ?? 'active'}';
+    final key = prefs.getString(keyName) ?? const Uuid().v4();
+    await prefs.setString(keyName, key);
+    final response = await Supabase.instance.client.rpc(
+      'adjust_item_stock',
+      params: {
+        'p_item_id': itemId,
+        'p_delta': delta,
+        'p_reason': reason.trim(),
+        'p_idempotency_key': key,
+      },
+    );
+    if (response is Map && response['ok'] == false) {
+      if (response['code'] != 'IDEMPOTENCY_PAYLOAD_MISMATCH') {
+        await prefs.remove(keyName);
+      }
+      throw StateError((response['message'] ?? response['code'] ?? 'Penyesuaian stok ditolak server').toString());
+    }
+    await prefs.remove(keyName);
+    return ((response is Map ? response['new_total_qty'] : null) as num?)?.toInt() ?? 0;
+  }
+
   static const demoItems = [
-    CatalogItem(id: 'item-projector', name: 'Proyektor Epson', category: 'Audio Visual', available: 4, icon: 'videocam'),
-    CatalogItem(id: 'item-speaker', name: 'Speaker Aktif', category: 'Audio', available: 6, icon: 'speaker'),
-    CatalogItem(id: 'item-mic', name: 'Mikrofon Wireless', category: 'Audio', available: 8, icon: 'mic'),
-    CatalogItem(id: 'item-cable', name: 'Kabel HDMI 10m', category: 'Aksesori', available: 3, icon: 'cable'),
+    CatalogItem(id: 'item-projector', name: 'Proyektor Epson', category: 'Audio Visual', available: 4, totalQuantity: 4, icon: 'videocam'),
+    CatalogItem(id: 'item-speaker', name: 'Speaker Aktif', category: 'Audio', available: 6, totalQuantity: 6, icon: 'speaker'),
+    CatalogItem(id: 'item-mic', name: 'Mikrofon Wireless', category: 'Audio', available: 8, totalQuantity: 8, icon: 'mic'),
+    CatalogItem(id: 'item-cable', name: 'Kabel HDMI 10m', category: 'Aksesori', available: 3, totalQuantity: 3, icon: 'cable'),
   ];
   static const demoRooms = [
     CatalogItem(id: 'room-aula', name: 'Aula Microteaching', category: 'Gedung A · Lantai 2', available: 1, isRoom: true, icon: 'meeting_room'),

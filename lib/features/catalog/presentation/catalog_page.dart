@@ -1,8 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/config/app_config.dart';
+import '../../../core/models/loan.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/wib_time.dart';
 import '../../loans/data/loan_repository.dart';
@@ -10,8 +14,9 @@ import '../data/catalog_repository.dart';
 import '../domain/catalog_item.dart';
 
 class CatalogPage extends StatefulWidget {
-  const CatalogPage({super.key, required this.onLoanCreated});
-  final ValueChanged<String> onLoanCreated;
+  const CatalogPage({super.key, required this.onLoanCreated, this.refreshTick = 0});
+  final ValueChanged<Loan> onLoanCreated;
+  final int refreshTick;
 
   @override
   State<CatalogPage> createState() => _CatalogPageState();
@@ -31,6 +36,14 @@ class _CatalogPageState extends State<CatalogPage> {
   }
 
   @override
+  void didUpdateWidget(covariant CatalogPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTick != widget.refreshTick) {
+      setState(_reload);
+    }
+  }
+
+  @override
   void dispose() {
     _search.dispose();
     super.dispose();
@@ -45,27 +58,42 @@ class _CatalogPageState extends State<CatalogPage> {
   Widget build(BuildContext context) => RefreshIndicator(
         onRefresh: () async => setState(_reload),
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
           children: [
-            Text('Katalog fasilitas', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 5),
-            const Text('Pilih sarana atau ruang untuk kegiatanmu.', style: TextStyle(color: Colors.black54)),
-            const SizedBox(height: 17),
+            const Text(
+              'Katalog fasilitas',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: -0.4, color: AppTheme.ink),
+            ),
+            const SizedBox(height: 4),
+            const Text('Pilih peralatan atau ruang yang dibutuhkan untuk kegiatan.', style: TextStyle(color: AppTheme.muted, fontSize: 13.5)),
+            const SizedBox(height: 16),
             TextField(
               controller: _search,
               onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Cari nama fasilitas'),
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.search, size: 20),
+                hintText: 'Cari nama barang atau ruang',
+                suffixIcon: _search.text.isNotEmpty
+                    ? IconButton(
+                        onPressed: () {
+                          _search.clear();
+                          setState(() {});
+                        },
+                        icon: const Icon(Icons.close, size: 18),
+                      )
+                    : null,
+              ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             SegmentedButton<int>(
               segments: const [
-                ButtonSegment(value: 0, label: Text('Barang'), icon: Icon(Icons.inventory_2_outlined)),
-                ButtonSegment(value: 1, label: Text('Ruang'), icon: Icon(Icons.meeting_room_outlined)),
+                ButtonSegment(value: 0, label: Text('Barang'), icon: Icon(Icons.inventory_2_outlined, size: 18)),
+                ButtonSegment(value: 1, label: Text('Ruang'), icon: Icon(Icons.meeting_room_outlined, size: 18)),
               ],
               selected: {_tab},
               onSelectionChanged: (selection) => setState(() => _tab = selection.first),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             FutureBuilder<List<CatalogItem>>(
               future: _tab == 0 ? _items : _rooms,
               builder: (context, snapshot) {
@@ -78,7 +106,7 @@ class _CatalogPageState extends State<CatalogPage> {
                 return Column(children: [
                   for (final item in entries) ...[
                     _CatalogCard(item: item, onTap: () => _showLoanForm(item)),
-                    const SizedBox(height: 11),
+                    const SizedBox(height: 10),
                   ],
                 ]);
               },
@@ -104,7 +132,7 @@ class _CatalogPageState extends State<CatalogPage> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: AppTheme.canvas,
+      backgroundColor: Colors.white,
       builder: (context) => _LoanDraftSheet(
         firstItem: firstItem,
         items: catalogs[0],
@@ -117,22 +145,31 @@ class _CatalogPageState extends State<CatalogPage> {
 }
 
 class _LoanDraftSheet extends StatefulWidget {
-  const _LoanDraftSheet({required this.firstItem, required this.items, required this.rooms, required this.repository, required this.onSubmit});
+  const _LoanDraftSheet({
+    required this.firstItem,
+    required this.items,
+    required this.rooms,
+    required this.repository,
+    required this.onSubmit,
+  });
+
   final CatalogItem firstItem;
   final List<CatalogItem> items;
   final List<CatalogItem> rooms;
   final CatalogRepository repository;
-  final ValueChanged<String> onSubmit;
+  final ValueChanged<Loan> onSubmit;
 
   @override
   State<_LoanDraftSheet> createState() => _LoanDraftSheetState();
 }
 
 class _LoanDraftSheetState extends State<_LoanDraftSheet> {
+  static const _draftStorageKey = 'loan_draft:active';
+
   final _purpose = TextEditingController();
   final _organization = TextEditingController();
   final _loanRepository = LoanRepository();
-  late final String _draftId = const Uuid().v4();
+  String _draftId = const Uuid().v4();
   late DateTime _date;
   late DateTime _start;
   late DateTime _end;
@@ -156,10 +193,74 @@ class _LoanDraftSheetState extends State<_LoanDraftSheet> {
     } else {
       _quantities[widget.firstItem.id] = 1;
     }
+    _purpose.addListener(_persistDraft);
+    _organization.addListener(_persistDraft);
+    _restoreDraft();
+  }
+
+  Future<void> _restoreDraft() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_draftStorageKey);
+      if (raw == null || raw.isEmpty) {
+        await _persistDraft();
+        return;
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return;
+      final savedDraftId = decoded['draft_id']?.toString();
+      if (savedDraftId != null && savedDraftId.isNotEmpty) {
+        _draftId = savedDraftId;
+      }
+      if (!mounted) return;
+      final savedPurpose = decoded['purpose']?.toString();
+      if (savedPurpose != null && savedPurpose.isNotEmpty && _purpose.text.isEmpty) {
+        _purpose.text = savedPurpose;
+      }
+      final savedOrg = decoded['organization_name']?.toString();
+      if (savedOrg != null && savedOrg.isNotEmpty && _organization.text.isEmpty) {
+        _organization.text = savedOrg;
+      }
+      if (decoded['is_organization'] is bool) {
+        setState(() => _organizationLoan = decoded['is_organization'] as bool);
+      }
+    } catch (_) {
+      // Ignore malformed local draft cache.
+    }
+  }
+
+  Future<void> _persistDraft() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _draftStorageKey,
+        jsonEncode({
+          'draft_id': _draftId,
+          'purpose': _purpose.text,
+          'is_organization': _organizationLoan,
+          'organization_name': _organization.text,
+          'room_id': _roomId,
+          'quantities': _quantities,
+        }),
+      );
+    } catch (_) {
+      // Ignore storage failures in test or restricted environments.
+    }
+  }
+
+  Future<void> _clearPersistedDraft() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_draftStorageKey);
+    } catch (_) {
+      // Ignore cleanup failures.
+    }
   }
 
   @override
   void dispose() {
+    _purpose.removeListener(_persistDraft);
+    _organization.removeListener(_persistDraft);
     _purpose.dispose();
     _organization.dispose();
     super.dispose();
@@ -167,77 +268,149 @@ class _LoanDraftSheetState extends State<_LoanDraftSheet> {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 18, 20, MediaQuery.viewInsetsOf(context).bottom + 20),
+        padding: EdgeInsets.fromLTRB(20, 14, 20, MediaQuery.viewInsetsOf(context).bottom + 20),
         child: SingleChildScrollView(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Center(child: Container(width: 38, height: 4, decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(4)))),
-            const SizedBox(height: 16),
-            Text('Ajukan peminjaman', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 6),
-            Text(widget.firstItem.name, style: const TextStyle(color: Colors.black54)),
-            const SizedBox(height: 18),
-            TextField(controller: _purpose, maxLength: 140, decoration: const InputDecoration(labelText: 'Keperluan kegiatan', hintText: 'Contoh: seminar fakultas')),
-            const SizedBox(height: 7),
-            OutlinedButton.icon(
-              onPressed: _pickDate,
-              icon: const Icon(Icons.calendar_month_outlined),
-              label: Text(_dateLabel),
-              style: OutlinedButton.styleFrom(alignment: Alignment.centerLeft, padding: const EdgeInsets.all(15)),
-            ),
-            const SizedBox(height: 12),
-            Row(children: [
-              Expanded(child: _TimeButton(label: 'Mulai', date: _start, onTap: () => _pickTime(true))),
-              const SizedBox(width: 10),
-              Expanded(child: _TimeButton(label: 'Selesai', date: _end, onTap: () => _pickTime(false))),
-            ]),
-            const SizedBox(height: 15),
-            Text('Barang yang dipinjam', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 7),
-            for (final item in widget.items)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: _QuantitySelector(item: item, quantity: _quantities[item.id] ?? 0, onChanged: (value) => setState(() => _quantities[item.id] = value)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(color: AppTheme.border, borderRadius: BorderRadius.circular(4)),
+                ),
               ),
-            const SizedBox(height: 7),
-            DropdownButtonFormField<String?>(
-              initialValue: _roomId,
-              decoration: const InputDecoration(labelText: 'Ruang (opsional)', prefixIcon: Icon(Icons.meeting_room_outlined)),
-              items: [
-                const DropdownMenuItem<String?>(value: null, child: Text('Tanpa peminjaman ruang')),
-                for (final room in widget.rooms) DropdownMenuItem<String?>(value: room.id, child: Text(room.name, overflow: TextOverflow.ellipsis)),
-              ],
-              onChanged: (value) => setState(() => _roomId = value),
-            ),
-            const SizedBox(height: 6),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _organizationLoan,
-              onChanged: (value) => setState(() => _organizationLoan = value ?? false),
-              title: const Text('Atas nama organisasi'),
-              controlAffinity: ListTileControlAffinity.leading,
-            ),
-            if (_organizationLoan) ...[
-              TextField(controller: _organization, decoration: const InputDecoration(labelText: 'Nama organisasi')),
+              const SizedBox(height: 16),
+              const Text(
+                'Ajukan peminjaman',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, letterSpacing: -0.3, color: AppTheme.ink),
+              ),
+              const SizedBox(height: 3),
+              Text(widget.firstItem.name, style: const TextStyle(color: AppTheme.muted, fontSize: 13.5)),
+              const SizedBox(height: 18),
+              TextField(
+                key: const Key('loan-purpose-input'),
+                controller: _purpose,
+                maxLength: 140,
+                decoration: const InputDecoration(
+                  labelText: 'Keperluan kegiatan',
+                  hintText: 'Contoh: Seminar Himpunan Mahasiswa',
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Jadwal penggunaan',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppTheme.ink),
+              ),
               const SizedBox(height: 8),
-              const Text('Surat pengantar dapat dilampirkan setelah fitur unggah Storage dikonfigurasi.', style: TextStyle(fontSize: 12, color: Colors.black54)),
+              OutlinedButton.icon(
+                onPressed: _pickDate,
+                icon: const Icon(Icons.calendar_month_outlined, size: 19),
+                label: Text(_dateLabel, overflow: TextOverflow.ellipsis, maxLines: 1),
+                style: OutlinedButton.styleFrom(alignment: Alignment.centerLeft, padding: const EdgeInsets.all(14)),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(child: _TimeButton(label: 'Mulai', date: _start, onTap: () => _pickTime(true))),
+                  const SizedBox(width: 10),
+                  Expanded(child: _TimeButton(label: 'Selesai', date: _end, onTap: () => _pickTime(false))),
+                ],
+              ),
+              const SizedBox(height: 18),
+              const Text(
+                'Barang yang dipinjam',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppTheme.ink),
+              ),
+              const SizedBox(height: 8),
+              for (final item in widget.items)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _QuantitySelector(
+                    item: item,
+                    quantity: _quantities[item.id] ?? 0,
+                    onChanged: (value) {
+                      setState(() => _quantities[item.id] = value);
+                      _persistDraft();
+                    },
+                  ),
+                ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String?>(
+                initialValue: _roomId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Ruang (opsional)',
+                  prefixIcon: Icon(Icons.meeting_room_outlined, size: 20),
+                ),
+                items: [
+                  const DropdownMenuItem<String?>(value: null, child: Text('Tanpa peminjaman ruang', overflow: TextOverflow.ellipsis)),
+                  for (final room in widget.rooms)
+                    DropdownMenuItem<String?>(value: room.id, child: Text(room.name, overflow: TextOverflow.ellipsis)),
+                ],
+                onChanged: (value) {
+                  setState(() => _roomId = value);
+                  _persistDraft();
+                },
+              ),
+              const SizedBox(height: 6),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _organizationLoan,
+                onChanged: (value) {
+                  setState(() => _organizationLoan = value ?? false);
+                  _persistDraft();
+                },
+                title: const Text('Atas nama organisasi', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                controlAffinity: ListTileControlAffinity.leading,
+              ),
+              if (_organizationLoan) ...[
+                TextField(
+                  controller: _organization,
+                  decoration: const InputDecoration(labelText: 'Nama organisasi'),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Surat pengantar dapat dilampirkan setelah fitur unggah Storage dikonfigurasi.',
+                  style: TextStyle(fontSize: 11.5, color: AppTheme.muted),
+                ),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFFECACA)),
+                  ),
+                  child: Text(_error!, style: const TextStyle(color: Color(0xFF991B1B), fontSize: 12.5)),
+                ),
+              ],
+              const SizedBox(height: 16),
+              FilledButton(
+                key: const Key('submit-loan-button'),
+                onPressed: _submitting ? null : _submit,
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+                child: _submitting
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Text('Kirim pengajuan'),
+              ),
             ],
-            if (_error != null) ...[const SizedBox(height: 8), Text(_error!, style: const TextStyle(color: Colors.red))],
-            const SizedBox(height: 14),
-            FilledButton(
-              onPressed: _submitting ? null : _submit,
-              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
-              child: _submitting ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Kirim pengajuan'),
-            ),
-          ]),
+          ),
         ),
       );
 
   Future<void> _pickDate() async {
+    final today = DateTime.utc(wibNow.year, wibNow.month, wibNow.day);
     final picked = await showDatePicker(
       context: context,
-      initialDate: _date,
-      firstDate: wibNow.add(const Duration(days: 1)),
-      lastDate: wibNow.add(const Duration(days: 180)),
+      initialDate: _date.isBefore(today) ? today : _date,
+      firstDate: today,
+      lastDate: today.add(const Duration(days: 180)),
     );
     if (picked == null || !mounted) return;
     setState(() {
@@ -265,13 +438,20 @@ class _LoanDraftSheetState extends State<_LoanDraftSheet> {
   Future<void> _submit() async {
     if (_purpose.text.trim().isEmpty) return setState(() => _error = 'Keperluan kegiatan wajib diisi.');
     if (_organizationLoan && _organization.text.trim().isEmpty) return setState(() => _error = 'Nama organisasi wajib diisi.');
-    if (!_end.isAfter(_start) || !_start.isAfter(wibNow)) return setState(() => _error = 'Pastikan jadwal berakhir setelah waktu mulai dan dimulai di masa depan.');
-    if (_roomId == null && (_quantities.values.every((quantity) => quantity <= 0))) return setState(() => _error = 'Pilih minimal satu barang atau satu ruang.');
-    setState(() { _submitting = true; _error = null; });
+    if (!_end.isAfter(_start) || !_start.isAfter(wibNow)) {
+      return setState(() => _error = 'Pastikan jadwal berakhir setelah waktu mulai dan dimulai di masa depan.');
+    }
+    if (_roomId == null && (_quantities.values.every((quantity) => quantity <= 0))) {
+      return setState(() => _error = 'Pilih minimal satu barang atau satu ruang.');
+    }
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
     try {
+      final startUtc = wibWallTimeToUtc(_start);
+      final endUtc = wibWallTimeToUtc(_end);
       if (AppConfig.hasSupabaseConfig) {
-        final startUtc = wibWallTimeToUtc(_start);
-        final endUtc = wibWallTimeToUtc(_end);
         final currentItems = await widget.repository.getItems(startTime: startUtc, endTime: endUtc);
         for (final entry in _quantities.entries.where((entry) => entry.value > 0)) {
           final matches = currentItems.where((candidate) => candidate.id == entry.key);
@@ -287,19 +467,46 @@ class _LoanDraftSheetState extends State<_LoanDraftSheet> {
           }
         }
       }
+      final selectedItems = _quantities.entries
+          .where((entry) => entry.value > 0)
+          .map((entry) => {'item_id': entry.key, 'requested_qty': entry.value})
+          .toList();
       await _loanRepository.createDraft(
         purpose: _purpose.text.trim(),
-        start: wibWallTimeToUtc(_start),
-        end: wibWallTimeToUtc(_end),
+        start: startUtc,
+        end: endUtc,
         roomId: _roomId,
-        items: _quantities.entries.where((entry) => entry.value > 0).map((entry) => {'item_id': entry.key, 'requested_qty': entry.value}).toList(),
+        items: selectedItems,
         draftId: _draftId,
         isOrganization: _organizationLoan,
         organizationName: _organizationLoan ? _organization.text.trim() : null,
       );
+      await _clearPersistedDraft();
+      final roomMatch = widget.rooms.where((room) => room.id == _roomId);
+      final createdLoan = Loan(
+        id: 'demo-${DateTime.now().microsecondsSinceEpoch}',
+        purpose: _purpose.text.trim(),
+        borrowerName: 'Nadia Putri',
+        startTime: startUtc,
+        endTime: endUtc,
+        status: 'MENUNGGU_PERSETUJUAN',
+        roomId: _roomId,
+        roomName: roomMatch.isEmpty ? null : roomMatch.first.name,
+        isOrganization: _organizationLoan,
+        organizationName: _organizationLoan ? _organization.text.trim() : null,
+        items: [
+          for (final entry in _quantities.entries.where((e) => e.value > 0))
+            LoanItem(
+              itemId: entry.key,
+              name: widget.items.firstWhere((item) => item.id == entry.key).name,
+              quantity: entry.value,
+              requestedQuantity: entry.value,
+            ),
+        ],
+      );
       if (!mounted) return;
       Navigator.pop(context);
-      widget.onSubmit(_purpose.text.trim());
+      widget.onSubmit(createdLoan);
     } catch (error) {
       setState(() => _error = 'Pengajuan belum terkirim. Coba lagi dengan draft ini. ($error)');
     } finally {
@@ -313,8 +520,26 @@ class _TimeButton extends StatelessWidget {
   final String label;
   final DateTime date;
   final VoidCallback onTap;
+
   @override
-  Widget build(BuildContext context) => OutlinedButton(onPressed: onTap, style: OutlinedButton.styleFrom(padding: const EdgeInsets.all(14)), child: Row(children: [const Icon(Icons.schedule, size: 18), const SizedBox(width: 8), Text('$label · ${DateFormat('HH:mm').format(date)} WIB')]));
+  Widget build(BuildContext context) => OutlinedButton(
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13)),
+        child: Row(
+          children: [
+            const Icon(Icons.schedule, size: 17, color: AppTheme.muted),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '$label · ${DateFormat('HH:mm').format(date)} WIB',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+      );
 }
 
 class _QuantitySelector extends StatelessWidget {
@@ -323,7 +548,38 @@ class _QuantitySelector extends StatelessWidget {
   final int quantity;
   final ValueChanged<int> onChanged;
   @override
-  Widget build(BuildContext context) => Card(child: ListTile(leading: const Icon(Icons.inventory_2_outlined, color: AppTheme.green), title: Text(item.name), subtitle: Text('${item.available} tersedia'), trailing: Row(mainAxisSize: MainAxisSize.min, children: [IconButton(onPressed: quantity > 0 ? () => onChanged(quantity - 1) : null, icon: const Icon(Icons.remove_circle_outline)), Text('$quantity'), IconButton(onPressed: quantity < item.available ? () => onChanged(quantity + 1) : null, icon: const Icon(Icons.add_circle_outline))])));
+  Widget build(BuildContext context) => Container(
+        decoration: BoxDecoration(
+          color: quantity > 0 ? AppTheme.greenSoft.withValues(alpha: 0.45) : AppTheme.surfaceSubtle,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: quantity > 0 ? AppTheme.green.withValues(alpha: 0.35) : AppTheme.border),
+        ),
+        child: ListTile(
+          dense: true,
+          contentPadding: const EdgeInsets.only(left: 12, right: 6),
+          title: Text(item.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+          subtitle: Text('${item.available} tersedia', style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: quantity > 0 ? () => onChanged(quantity - 1) : null,
+                icon: const Icon(Icons.remove_circle_outline, size: 20),
+              ),
+              SizedBox(
+                width: 24,
+                child: Text('$quantity', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700)),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: quantity < item.available ? () => onChanged(quantity + 1) : null,
+                icon: const Icon(Icons.add_circle_outline, size: 20),
+              ),
+            ],
+          ),
+        ),
+      );
 }
 
 class _CatalogCard extends StatelessWidget {
@@ -331,7 +587,61 @@ class _CatalogCard extends StatelessWidget {
   final CatalogItem item;
   final VoidCallback onTap;
   @override
-  Widget build(BuildContext context) => Card(child: InkWell(borderRadius: BorderRadius.circular(20), onTap: item.available > 0 ? onTap : null, child: Padding(padding: const EdgeInsets.all(15), child: Row(children: [Container(width: 54, height: 54, decoration: BoxDecoration(color: item.isRoom ? const Color(0xFFEAF0FA) : const Color(0xFFE8F4EE), borderRadius: BorderRadius.circular(16)), child: Icon(_icon(item.icon), color: AppTheme.green)), const SizedBox(width: 13), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(item.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)), const SizedBox(height: 4), Text(item.category, style: const TextStyle(color: Colors.black54, fontSize: 12)), const SizedBox(height: 7), Text(item.isRoom ? 'Cek jadwal tersedia' : '${item.available} unit tersedia', style: const TextStyle(color: AppTheme.green, fontWeight: FontWeight.w600, fontSize: 12))])), const Icon(Icons.chevron_right)]))));
+  Widget build(BuildContext context) {
+    final available = item.available > 0;
+    return Card(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: available ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: item.isRoom ? const Color(0xFFEFF6FF) : AppTheme.greenSoft,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(_icon(item.icon), color: item.isRoom ? const Color(0xFF1D4ED8) : AppTheme.green, size: 22),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(item.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5, color: AppTheme.ink)),
+                    const SizedBox(height: 2),
+                    Text(item.category, style: const TextStyle(color: AppTheme.muted, fontSize: 12.5)),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: available ? AppTheme.greenSoft : const Color(0xFFF3F4F6),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        item.isRoom
+                            ? (available ? 'Tersedia untuk dipesan' : 'Sedang dipakai')
+                            : (available ? '${item.available} unit tersedia' : 'Stok habis'),
+                        style: TextStyle(
+                          color: available ? AppTheme.green : AppTheme.muted,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, color: available ? AppTheme.muted : AppTheme.border, size: 20),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 IconData _icon(String name) => switch (name) {
@@ -349,11 +659,31 @@ class _LoadError extends StatelessWidget {
   final VoidCallback onRetry;
   final String message;
   @override
-  Widget build(BuildContext context) => Column(children: [const Icon(Icons.cloud_off_outlined, size: 42), const SizedBox(height: 8), const Text('Katalog belum dapat dimuat.'), TextButton(onPressed: onRetry, child: const Text('Coba lagi')), Text(message, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: Colors.black45))]);
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            const Icon(Icons.cloud_off_outlined, size: 38, color: AppTheme.muted),
+            const SizedBox(height: 8),
+            const Text('Katalog belum dapat dimuat.', style: TextStyle(fontWeight: FontWeight.w600)),
+            TextButton(onPressed: onRetry, child: const Text('Coba lagi')),
+            Text(message, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: AppTheme.muted)),
+          ],
+        ),
+      );
 }
 
 class _EmptyCatalog extends StatelessWidget {
   const _EmptyCatalog();
   @override
-  Widget build(BuildContext context) => const Padding(padding: EdgeInsets.all(28), child: Column(children: [Icon(Icons.search_off, size: 40, color: Colors.black38), SizedBox(height: 8), Text('Tidak ada fasilitas yang cocok.') ]));
+  Widget build(BuildContext context) => const Padding(
+        padding: EdgeInsets.all(28),
+        child: Column(
+          children: [
+            Icon(Icons.search_off, size: 38, color: AppTheme.muted),
+            SizedBox(height: 8),
+            Text('Tidak ada fasilitas yang cocok.', style: TextStyle(color: AppTheme.muted)),
+          ],
+        ),
+      );
 }
