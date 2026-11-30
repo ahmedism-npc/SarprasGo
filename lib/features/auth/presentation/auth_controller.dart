@@ -18,22 +18,25 @@ class AuthController extends ChangeNotifier {
   StreamSubscription<AuthState>? _subscription;
   AppUser? user;
   bool isLoading = false;
+  bool _signingIn = false;
   String? error;
   bool get isConfigured => _repository.isConfigured;
 
   Future<void> refreshProfile() async {
+    if (_signingIn) return;
     try {
       user = await _repository.currentProfile();
       error = null;
     } catch (exception) {
       user = null;
-      error = exception.toString();
+      error = _friendlyError(exception);
     }
     notifyListeners();
   }
 
   Future<void> signIn(String email, String password) async {
     isLoading = true;
+    _signingIn = true;
     error = null;
     notifyListeners();
     try {
@@ -41,6 +44,7 @@ class AuthController extends ChangeNotifier {
     } catch (exception) {
       error = _friendlyError(exception);
     } finally {
+      _signingIn = false;
       isLoading = false;
       notifyListeners();
     }
@@ -74,7 +78,11 @@ class AuthController extends ChangeNotifier {
 
   String _friendlyError(Object exception) {
     if (exception is AuthException) return exception.message;
-    return 'Tidak dapat masuk. Periksa koneksi dan data akun Anda.';
+    if (exception is PostgrestException) {
+      return 'Gagal mengakses data akun (${exception.code ?? 'DB'}): ${exception.message}';
+    }
+    if (exception is StateError) return exception.message;
+    return 'Tidak dapat masuk: $exception';
   }
 
   @override

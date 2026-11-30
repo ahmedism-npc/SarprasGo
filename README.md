@@ -1,6 +1,6 @@
 # SarprasGo
 
-Aplikasi Flutter peminjaman sarana dan prasarana fakultas. Antarmuka memakai Bahasa Indonesia dan mendukung tiga pengalaman berdasarkan role: Peminjam, Admin, dan Petugas Sarpras.
+Aplikasi Flutter peminjaman sarana dan prasarana fakultas berbasis QR Code dan Supabase PostgreSQL. Antarmuka memakai Bahasa Indonesia dan mendukung tiga peran berdasarkan RBAC: Peminjam, Admin, dan Petugas Sarpras.
 
 ## Menjalankan mode demo
 
@@ -9,9 +9,13 @@ flutter pub get
 flutter run
 ```
 
-Pada halaman masuk pilih role lalu tekan **Masuk mode demo**. Mode demo menggunakan data lokal contoh; tidak mengirim atau menyimpan transaksi di Supabase.
+Pada halaman masuk pilih role lalu tekan **Masuk mode demo**. Mode demo memakai data lokal contoh dan tidak mengirim atau menyimpan transaksi di server.
 
-## Menghubungkan Supabase
+## Menyiapkan backend Supabase
+
+1. Jalankan migrasi SQL pada proyek Supabase dari `supabase/migrations/20260101000000_init_sarprasgo.sql`.
+2. Opsional, isi katalog awal dengan `supabase/seed.sql` dan aktifkan akun pengguna pada tabel `public.users`.
+3. Jalankan aplikasi dengan konfigurasi Supabase:
 
 ```sh
 flutter run \
@@ -19,36 +23,41 @@ flutter run \
   --dart-define=SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_PUBLISHABLE_OR_LEGACY_ANON_KEY
 ```
 
-Jangan memasukkan `service_role` key ke aplikasi. Kebijakan RLS dan RPC database harus menjadi batas keamanan. Akun perlu diaktifkan Admin agar login diterima.
+Jangan memasukkan `service_role` key ke aplikasi. Kebijakan RLS, pencabutan akses kolom `qr_token`, dan RPC `SECURITY DEFINER` menjadi batas keamanan di database.
 
 ## Struktur kode
 
 ```text
 lib/
   app/                 # Root app
-  core/                # Config, model, tema
+  core/                # Config, model, tema, utilitas WIB
   features/
-    auth/              # Login dan profil
-    catalog/           # Barang/ruang dan formulir pengajuan
-    home/              # Dashboard dan inventaris
-    loans/              # Riwayat, antrean admin, QR peminjam
-    staff/              # Scanner QR serah-terima
+    auth/              # Login dan profil RBAC
+    catalog/           # Katalog barang/ruang, form pengajuan, persistensi draft
+    home/              # Dashboard operasional, inventaris, dan penyesuaian stok
+    loans/             # Riwayat, antrean admin, pembatalan, penolakan, QR peminjam
+    staff/             # Scanner QR serah-terima, PICKUP/RETURN, kondisi barang
+supabase/
+  migrations/          # Skema tabel, RLS, dan 11 RPC PostgreSQL atomik/idempoten
+  seed.sql             # Data awal barang dan ruang
+scripts/
+  run_supabase_eval.py # Skrip uji produksi Black-Box (BB-02..BB-08) & Konkurensi/Idempotency (KI-01..KI-04)
 ```
 
-## Status integrasi backend
+## Validasi lokal dan evaluasi produksi
 
-Konfigurasi Supabase mengaktifkan login, baca katalog/peminjaman, pengajuan, persetujuan, QR milik peminjam, dan verifikasi QR. Beberapa kontrak di PRD/RBA belum ditentukan sehingga integrasi produksi belum lengkap:
-
-- Bentuk respons dan parameter `get_availability_summary` serta `create_loan` masih perlu diselaraskan dengan SQL final.
-- RBA belum memberikan signature RPC penolakan, antrean petugas, konfirmasi PICKUP/RETURN, koreksi serah-terima, penyesuaian stok, dan pengelolaan akun.
-- Unggah lampiran organisasi ke bucket privat belum disambungkan.
-- Fitur realtime, notifikasi, registrasi/verifikasi NIM-NIP, pembatalan, manajemen master, dan penutupan administratif belum terintegrasi penuh.
-
-Jangan gunakan data mode demo sebagai data operasional. Tetapkan kontrak RPC dan kebijakan yang masih menunggu validasi fakultas sebelum produksi.
-
-## Validasi lokal
+Validasi lokal:
 
 ```sh
 flutter analyze
 flutter test
+flutter build apk --debug
 ```
+
+Pengujian backend produksi (Tabel 3 dan Tabel 4 pada artikel):
+
+```sh
+python scripts/run_supabase_eval.py
+```
+
+Setel variabel lingkungan `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `BORROWER_EMAIL`, `BORROWER_PASSWORD`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `OFFICER_EMAIL`, dan `OFFICER_PASSWORD` sebelum menjalankan skrip evaluasi.

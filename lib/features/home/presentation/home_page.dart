@@ -1,122 +1,472 @@
 import 'package:flutter/material.dart';
-import '../../../core/models/app_user.dart';
-import '../../../core/theme/app_theme.dart';
 
-class HomePage extends StatelessWidget {
-  const HomePage({super.key, required this.user, required this.isDemo, required this.onOpenCatalog});
+import '../../../core/models/app_user.dart';
+import '../../../core/models/loan.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/wib_time.dart';
+import '../../catalog/data/catalog_repository.dart';
+import '../../catalog/domain/catalog_item.dart';
+import '../../loans/data/loan_repository.dart';
+
+class HomePage extends StatefulWidget {
+  const HomePage({
+    super.key,
+    required this.user,
+    required this.isDemo,
+    required this.onOpenCatalog,
+    this.refreshTick = 0,
+  });
+
   final AppUser user;
   final bool isDemo;
   final VoidCallback onOpenCatalog;
+  final int refreshTick;
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  Future<AdminSummary>? _adminSummary;
+  Future<List<CatalogItem>>? _quickItems;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTick != widget.refreshTick) {
+      setState(_load);
+    }
+  }
+
+  void _load() {
+    if (widget.isDemo) return;
+    if (widget.user.isAdmin) {
+      _adminSummary = LoanRepository().adminSummary();
+    } else {
+      _quickItems = CatalogRepository().getItems();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final admin = user.isAdmin;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 28),
-      children: [
-        Text('Halo, ${user.name.split(' ').first} 👋', style: Theme.of(context).textTheme.titleMedium?.copyWith(color: Colors.black54)),
-        const SizedBox(height: 3),
-        Text(admin ? 'Ringkasan operasional' : 'Mau pinjam apa hari ini?', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800, color: AppTheme.ink)),
-        const SizedBox(height: 20),
-        if (admin) _AdminSummary(onOpenQueue: onOpenCatalog, isDemo: isDemo) else _BorrowerBanner(onTap: onOpenCatalog),
-        const SizedBox(height: 24),
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(admin ? 'Perlu ditinjau' : 'Jelajahi sarana', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-          TextButton(onPressed: onOpenCatalog, child: Text(admin ? 'Lihat antrean' : 'Lihat semua')),
-        ]),
-        if (admin) ...[
-          if (isDemo) const _AdminQueuePreview() else const _BackendSummaryNotice(),
-        ] else if (isDemo) ...[
-          const _QuickItemCard(icon: Icons.videocam_rounded, title: 'Proyektor Epson', detail: 'Audio visual · 4 tersedia', tone: Color(0xFFE8F4EE)),
-          const SizedBox(height: 10),
-          const _QuickItemCard(icon: Icons.meeting_room_rounded, title: 'Aula Microteaching', detail: 'Gedung A · bisa dipesan', tone: Color(0xFFEAF0FA)),
-        ] else
-          const _BackendSummaryNotice(),
-        const SizedBox(height: 24),
-        Container(
-          padding: const EdgeInsets.all(17),
-          decoration: BoxDecoration(color: const Color(0xFFEAF3ED), borderRadius: BorderRadius.circular(18)),
-          child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Icon(Icons.info_outline, color: AppTheme.green),
-            SizedBox(width: 11),
-            Expanded(child: Text('Ajukan lebih awal agar Admin dapat memeriksa ketersediaan dan jadwal fasilitas.', style: TextStyle(height: 1.35, color: AppTheme.ink))),
-          ]),
-        ),
-      ],
+    final admin = widget.user.isAdmin;
+    final firstName = widget.user.name.split(' ').first;
+    final todayLabel = formatWib(DateTime.now().toUtc(), 'EEEE, d MMMM yyyy');
+
+    return RefreshIndicator(
+      onRefresh: () async => setState(_load),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        children: [
+          Text(
+            todayLabel,
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: AppTheme.muted),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            admin ? 'Ringkasan operasional' : 'Halo, $firstName',
+            style: const TextStyle(
+              fontSize: 23,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.5,
+              color: AppTheme.ink,
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (admin)
+            _AdminSummarySection(
+              isDemo: widget.isDemo,
+              summaryFuture: _adminSummary,
+              onOpenQueue: widget.onOpenCatalog,
+              onRetry: () => setState(_load),
+            )
+          else
+            _BorrowerHeroCard(onTap: widget.onOpenCatalog),
+          const SizedBox(height: 22),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  admin ? 'Perlu ditinjau' : 'Fasilitas tersedia',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: AppTheme.ink),
+                ),
+              ),
+              TextButton(
+                onPressed: widget.onOpenCatalog,
+                child: Text(admin ? 'Lihat antrean' : 'Semua katalog'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          if (admin) ...[
+            if (widget.isDemo)
+              _AdminQueuePreview(
+                title: 'Seminar Himpunan Mahasiswa',
+                subtitle: 'Aula Microteaching · besok, 09.00–12.00',
+                onTap: widget.onOpenCatalog,
+              )
+            else
+              FutureBuilder<AdminSummary>(
+                future: _adminSummary,
+                builder: (context, snapshot) {
+                  if (!snapshot.hasData) return const LinearProgressIndicator();
+                  final items = snapshot.data!.recentPending;
+                  if (items.isEmpty) {
+                    return const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Row(
+                          children: [
+                            Icon(Icons.check_circle_outline, color: AppTheme.green, size: 20),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text('Semua pengajuan sudah ditinjau.', style: TextStyle(color: AppTheme.muted, fontSize: 13.5)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
+                  return Column(
+                    children: [
+                      for (final loan in items) ...[
+                        _AdminQueuePreview(
+                          title: loan.purpose,
+                          subtitle: '${loan.roomName ?? 'Barang'} · ${formatWib(loan.startTime, 'd MMM, HH:mm')} WIB',
+                          onTap: widget.onOpenCatalog,
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                    ],
+                  );
+                },
+              ),
+          ] else if (widget.isDemo) ...[
+            _QuickItemCard(
+              icon: Icons.videocam_rounded,
+              title: 'Proyektor Epson',
+              detail: 'Audio Visual',
+              badge: '4 unit',
+              onTap: widget.onOpenCatalog,
+            ),
+            const SizedBox(height: 8),
+            _QuickItemCard(
+              icon: Icons.meeting_room_rounded,
+              title: 'Aula Microteaching',
+              detail: 'Gedung A · Lantai 2',
+              badge: 'Ruang',
+              onTap: widget.onOpenCatalog,
+            ),
+          ] else
+            FutureBuilder<List<CatalogItem>>(
+              future: _quickItems,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return TextButton(onPressed: () => setState(_load), child: const Text('Gagal memuat sarana. Coba lagi.'));
+                }
+                if (!snapshot.hasData) return const LinearProgressIndicator();
+                final top = snapshot.data!.take(3).toList();
+                return Column(
+                  children: [
+                    for (final item in top) ...[
+                      _QuickItemCard(
+                        icon: Icons.inventory_2_rounded,
+                        title: item.name,
+                        detail: item.category,
+                        badge: '${item.available} unit',
+                        onTap: widget.onOpenCatalog,
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                  ],
+                );
+              },
+            ),
+          const SizedBox(height: 18),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppTheme.border),
+            ),
+            child: const Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.info_outline, color: AppTheme.green, size: 19),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Ajukan peminjaman lebih awal agar Admin dapat memeriksa stok barang dan jadwal ruang.',
+                    style: TextStyle(fontSize: 12.5, height: 1.4, color: AppTheme.muted),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
 
-class _BorrowerBanner extends StatelessWidget {
-  const _BorrowerBanner({required this.onTap});
+class _BorrowerHeroCard extends StatelessWidget {
+  const _BorrowerHeroCard({required this.onTap});
   final VoidCallback onTap;
   @override
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
-          gradient: const LinearGradient(colors: [Color(0xFF126B50), Color(0xFF278565)], begin: Alignment.topLeft, end: Alignment.bottomRight),
-          borderRadius: BorderRadius.circular(23),
+          color: AppTheme.green,
+          borderRadius: BorderRadius.circular(18),
         ),
-        child: Row(children: [
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Fasilitas kampus\nsiap menemani kegiatanmu.', style: TextStyle(color: Colors.white, fontSize: 19, height: 1.25, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 15),
-            FilledButton.tonal(onPressed: onTap, style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: AppTheme.green), child: const Text('Cari fasilitas')),
-          ])),
-          const SizedBox(width: 8),
-          const Icon(Icons.event_available_rounded, size: 72, color: Color(0x99FFFFFF)),
-        ]),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Pinjam barang dan ruang fakultas',
+              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700, letterSpacing: -0.3),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Cek ketersediaan langsung, pantau persetujuan Admin, dan ambil fasilitas dengan QR transaksi.',
+              style: TextStyle(color: Color(0xFFD9EDE5), fontSize: 13, height: 1.4),
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: onTap,
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: AppTheme.greenDark,
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+              ),
+              child: const Text('Cari fasilitas'),
+            ),
+          ],
+        ),
       );
 }
 
-class _AdminSummary extends StatelessWidget {
-  const _AdminSummary({required this.onOpenQueue, required this.isDemo});
-  final VoidCallback onOpenQueue;
-  final bool isDemo;
-  @override
-  Widget build(BuildContext context) => Column(children: [
-        if (isDemo)
-        Row(children: const [
-          Expanded(child: _MetricCard(value: '3', label: 'Menunggu', icon: Icons.hourglass_top, color: Color(0xFFB77A15))),
-          SizedBox(width: 10),
-          Expanded(child: _MetricCard(value: '12', label: 'Dipinjam', icon: Icons.outbox_outlined, color: AppTheme.green)),
-          SizedBox(width: 10),
-          Expanded(child: _MetricCard(value: '2', label: 'Terlambat', icon: Icons.warning_amber, color: Color(0xFFB4493F))),
-        ]),
-        if (!isDemo) const _BackendSummaryNotice(),
-        const SizedBox(height: 12),
-        SizedBox(width: double.infinity, child: FilledButton.icon(onPressed: onOpenQueue, icon: const Icon(Icons.fact_check_outlined), label: const Text('Tinjau pengajuan'))),
-      ]);
-}
+class _AdminSummarySection extends StatelessWidget {
+  const _AdminSummarySection({
+    required this.isDemo,
+    required this.summaryFuture,
+    required this.onOpenQueue,
+    required this.onRetry,
+  });
 
-class _BackendSummaryNotice extends StatelessWidget {
-  const _BackendSummaryNotice();
+  final bool isDemo;
+  final Future<AdminSummary>? summaryFuture;
+  final VoidCallback onOpenQueue;
+  final VoidCallback onRetry;
+
   @override
-  Widget build(BuildContext context) => const Card(child: Padding(padding: EdgeInsets.all(14), child: Text('Ringkasan langsung memerlukan RPC statistik Admin yang belum tercantum dalam kontrak RBA.', style: TextStyle(color: Colors.black54))));
+  Widget build(BuildContext context) => Column(
+        children: [
+          if (isDemo)
+            const Row(
+              children: [
+                Expanded(child: _MetricCard(value: '3', label: 'Menunggu', dotColor: Color(0xFFD97706))),
+                SizedBox(width: 10),
+                Expanded(child: _MetricCard(value: '12', label: 'Dipinjam', dotColor: AppTheme.green)),
+                SizedBox(width: 10),
+                Expanded(child: _MetricCard(value: '2', label: 'Terlambat', dotColor: Color(0xFFDC2626))),
+              ],
+            )
+          else
+            FutureBuilder<AdminSummary>(
+              future: summaryFuture,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(
+                        children: [
+                          const Expanded(child: Text('Ringkasan operasional gagal dimuat.', style: TextStyle(color: AppTheme.muted))),
+                          TextButton(onPressed: onRetry, child: const Text('Coba lagi')),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+                if (!snapshot.hasData) return const LinearProgressIndicator();
+                final data = snapshot.data!;
+                return Row(
+                  children: [
+                    Expanded(child: _MetricCard(value: '${data.pendingCount}', label: 'Menunggu', dotColor: const Color(0xFFD97706))),
+                    const SizedBox(width: 10),
+                    Expanded(child: _MetricCard(value: '${data.activeCount}', label: 'Dipinjam', dotColor: AppTheme.green)),
+                    const SizedBox(width: 10),
+                    Expanded(child: _MetricCard(value: '${data.overdueCount}', label: 'Terlambat', dotColor: const Color(0xFFDC2626))),
+                  ],
+                );
+              },
+            ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: onOpenQueue,
+              icon: const Icon(Icons.fact_check_outlined, size: 19),
+              label: const Text('Tinjau pengajuan'),
+            ),
+          ),
+        ],
+      );
 }
 
 class _MetricCard extends StatelessWidget {
-  const _MetricCard({required this.value, required this.label, required this.icon, required this.color});
+  const _MetricCard({required this.value, required this.label, required this.dotColor});
   final String value;
   final String label;
-  final IconData icon;
-  final Color color;
+  final Color dotColor;
   @override
-  Widget build(BuildContext context) => Card(child: Padding(padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10), child: Column(children: [Icon(icon, color: color, size: 20), const SizedBox(height: 6), Text(value, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20)), Text(label, style: const TextStyle(fontSize: 10, color: Colors.black54))])));
+  Widget build(BuildContext context) => Card(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      label,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: AppTheme.muted),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                value,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 24,
+                  letterSpacing: -0.5,
+                  color: AppTheme.ink,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
 }
 
 class _AdminQueuePreview extends StatelessWidget {
-  const _AdminQueuePreview();
+  const _AdminQueuePreview({required this.title, required this.subtitle, required this.onTap});
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
   @override
-  Widget build(BuildContext context) => const Card(child: Padding(padding: EdgeInsets.all(16), child: Row(children: [CircleAvatar(backgroundColor: Color(0xFFFFF0D7), child: Icon(Icons.event_note, color: Color(0xFFB77A15))), SizedBox(width: 12), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Seminar Himpunan Mahasiswa', style: TextStyle(fontWeight: FontWeight.bold)), SizedBox(height: 3), Text('Aula · besok, 09.00–12.00', style: TextStyle(color: Colors.black54, fontSize: 12))])), Icon(Icons.chevron_right)])));
+  Widget build(BuildContext context) => Card(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.pending_actions_rounded, color: Color(0xFFB45309), size: 20),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+                      const SizedBox(height: 2),
+                      Text(subtitle, style: const TextStyle(color: AppTheme.muted, fontSize: 12)),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right, color: AppTheme.muted, size: 20),
+              ],
+            ),
+          ),
+        ),
+      );
 }
 
 class _QuickItemCard extends StatelessWidget {
-  const _QuickItemCard({required this.icon, required this.title, required this.detail, required this.tone});
+  const _QuickItemCard({
+    required this.icon,
+    required this.title,
+    required this.detail,
+    required this.badge,
+    required this.onTap,
+  });
+
   final IconData icon;
   final String title;
   final String detail;
-  final Color tone;
+  final String badge;
+  final VoidCallback onTap;
+
   @override
-  Widget build(BuildContext context) => Card(child: ListTile(contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4), leading: CircleAvatar(backgroundColor: tone, child: Icon(icon, color: AppTheme.green)), title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)), subtitle: Text(detail), trailing: const Icon(Icons.chevron_right)));
+  Widget build(BuildContext context) => Card(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: AppTheme.greenSoft,
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: Icon(icon, color: AppTheme.green, size: 20),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+                      const SizedBox(height: 2),
+                      Text(detail, style: const TextStyle(fontSize: 12.5, color: AppTheme.muted)),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppTheme.border),
+                  ),
+                  child: Text(badge, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppTheme.green)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
 }
